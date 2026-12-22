@@ -1,0 +1,4 @@
+__pycache__/
+
+# MicroPython firmware: download from https://micropython.org/download/RPI_PICO/
+*.uf2

@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eye animations</title>
+<style>
+  :root { --cols: 5; --rows: 4; --gap: 10px; --label: 26px; --pad: 14px; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; padding: var(--pad);
+    display: grid; place-content: center;
+    background: #1b211e; color: #dfe8e3;
+    font: 15px/1.2 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  }
+  /* The widest tiles that still show every row at once. */
+  #wall {
+    --by-width: calc((100vw - 2 * var(--pad) - (var(--cols) - 1) * var(--gap)) / var(--cols));
+    --by-height: calc(((100vh - 2 * var(--pad) - (var(--rows) - 1) * var(--gap)) / var(--rows) - var(--label)) * 4 / 3);
+    display: grid; gap: var(--gap);
+    grid-template-columns: repeat(var(--cols), min(var(--by-width), var(--by-height)));
+  }
+  @media (max-aspect-ratio: 1/1) { :root { --cols: 4; --rows: 5; } }
+  @media (max-width: 600px) {
+    :root { --cols: 2; }
+    #wall { --by-height: var(--by-width); }
+  }
+  figure { margin: 0; }
+  canvas { display: block; width: 100%; aspect-ratio: 4 / 3; background: #000; border-radius: 6px; }
+  figcaption { height: var(--label); padding-top: 6px; white-space: nowrap; overflow: hidden; }
+  b { color: rgb(70, 248, 173); display: inline-block; min-width: 2ch; margin-right: .5ch; text-align: right; }
+</style>
+</head>
+<body>
+<main id="wall"></main>
+<script>
+"use strict";
+// The Pico's eyes, copied from eyes.py, gallery.py and mood.py, so what moves
+// here moves the same way there. Animations have the same form as on the Pico:
+// fn(g, t, s) returns [shape, x, y, width, height, tilt], where t is seconds
+// and s is -1 for the left eye and 1 for the right.
+const N = 32, FRAME = 1000 / 30, COLOUR = "rgb(70,248,173)";
+const { sin, cos, PI, abs, min, max, floor, sqrt, random } = Math;
+
+// ---------------------------------------------------------------- shapes
+const outline = fn => Array.from({ length: N }, (_, i) => {
+  const t = 2 * PI * i / N;
+  return fn(sin(t), -cos(t), t).map(Math.round);
+});
+const turned = a => a.map((_, i) => a[(i + N / 2) % N].map(v => -v));
+const mirrored = a => a.map((_, i) => { const p = a[(N - i) % N]; return [-p[0], p[1]]; });
+const soft = v => v > 0 ? sqrt(v) : -sqrt(-v);
+function polygon(c) {
+  const ends = [...c.slice(1), c[0]];
+  const len = c.map((a, i) => Math.hypot(ends[i][0] - a[0], ends[i][1] - a[1]));
+  const total = len.reduce((a, b) => a + b);
+  return outline((x, y, t) => {
+    let d = t / (2 * PI) * total, i = 0;
+    while (i < len.length - 1 && d > len[i]) d -= len[i++];
+    const f = d / len[i];
+    return [c[i][0] + (ends[i][0] - c[i][0]) * f, c[i][1] + (ends[i][1] - c[i][1]) * f];
+  });
+}
+function smile() {
+  const r = 50, h = 11, bend = 1.1;
+  const outer = (r + h) * bend, cap = PI * h, inner = (r - h) * bend;
+  const ex = r * sin(bend), ey = -r * cos(bend), half = outer + cap + inner;
+  return outline((x, y, t) => {
+    let d = t / PI * half, a;
+    const flip = d > half;
+    if (flip) d = 2 * half - d;
+    if (d < outer) { a = d / (r + h); x = (r + h) * sin(a); y = -(r + h) * cos(a); }
+    else if (d < outer + cap) { a = bend + (d - outer) / h; x = ex + h * sin(a); y = ey - h * cos(a); }
+    else { a = bend - (d - outer - cap) / (r - h); x = (r - h) * sin(a); y = -(r - h) * cos(a); }
+    return [flip ? -x : x, y + 38];
+  });
+}
+const ROUND = outline((x, y) => [45 * x, 58 * y]);
+const HAPPY = smile(), ASLEEP = turned(HAPPY);
+const FLAT = outline((x, y) => [x * 48, max(y * 48, -4) + 8]);
+const BOX = outline((x, y) => [46 * soft(x), 48 * soft(y)]);
+const PLAIN = BOX;
+const SQUEEZE = polygon([[-30, -46], [40, -10], [40, 10], [-30, 46], [-38, 26], [0, 0], [-38, -26]]);
+const SQUEEZE_R = mirrored(SQUEEZE);
+const squeezed = s => s > 0 ? SQUEEZE_R : SQUEEZE;
+
+// ---------------------------------------------------- the ones on the Pico
+const OPEN = [1, 1], SHUT = [1.16, 0.08];
+const lids = (t, every) => t % every > every - 0.14 ? SHUT : OPEN;
+const pick = (list, i) => list[floor(i) % list.length];
+
+const SPOTS = [[0, 0], [26, -12], [26, 10], [-28, 4], [-10, -18], [0, 0], [-26, 14]];
+const look = (g, t, s) => [PLAIN, ...pick(SPOTS, t / 2.8), ...lids(t, 4.3), 0];
+
+function sleep(g, t, s) {
+  const b = sin(t * 1.5);
+  if (s > 0 && g.every(0.9)) g.bubble(268, 84);
+  return [ASLEEP, 0, 16 + 5 * b, 1 + 0.04 * b, 1, 0];
+}
+const angry = (g, t, s) =>
+  [FLAT, (t % 2.4 > 1.5 ? 4 * sin(t * 50) : 0) - 8 * s, 4, 1.1, 1.05, -0.42 * s];
+
+function sad(g, t, s) {
+  if (g.every(1.4)) g.drop(160 + 80 * s, 142, 0, 1, 7);
+  return [FLAT, 0, 8 + 4 * sin(t * 1.6), 1, 0.95 + 0.06 * sin(t * 1.6), 0.4 * s];
+}
+function laugh(g, t, s) {
+  if (s > 0 && g.every(0.5)) {
+    const d = random() < 0.5 ? -1 : 1;
+    g.drop(160 + d * 118, 80, d * 2, -4, 5);
+  }
+  return [squeezed(s), 0, 8 * sin(t * 22), 1, 1 + 0.08 * sin(t * 22), 0];
+}
+const suspicious = (g, t, s) =>
+  [FLAT, 30 * max(-1, min(1, 1.6 * sin(t * 1.5))), 0, 1.12, s < 0 ? 0.5 : 0.68, 0];
+
+const ROBOT = [[-28, 0], [28, 0], [28, -18], [-28, -18], [0, 0]];
+const robot = (g, t, s) => [BOX, ...pick(ROBOT, t / 0.7), ...lids(t, 2.8), 0];
+
+function breathe(g, t, s) {
+  const b = sin(t * 1.4);
+  return [PLAIN, 0, -3 * b, 1 + 0.12 * b, 1 + 0.12 * b, 0];
+}
+function dancing(g, t, s) {  // to pretend music at 120 beats a minute
+  if (s < 0) {
+    g.pop = (g.pop || 0) * 0.82;
+    if (g.every(0.5)) { g.sway = -(g.sway || 1); g.pop = 1; }
+  }
+  const sway = g.sway || 1, up = 0.5 * Math.exp(-6 * (t * 2 % 1)) + 0.6 * g.pop;
+  return [HAPPY, 10 * sway, 14 - 30 * up, 1.1 - 0.15 * up, 0.85 + 0.25 * up, 0.2 * sway];
+}
+function stressed(g, t, s) {  // as with the processor at 90%
+  const hard = 0.9;
+  if (g.every(1.3 - 0.8 * hard)) g.drop(160 + 122 * s, 62, 0.6 * s, -1, 6);
+  return [PLAIN, 2.5 * hard * sin(t * 40) + 5 * sin(t * 1.7), 6, 1.06,
+          0.72 + 0.05 * sin(t * 6), 0.12 * s];
+}
+
+// ---------------------------------------------------------------- new ones
+function yawn(g, t, s) {
+  const p = t % 7;
+  if (p < 2) return [FLAT, 0, 6 + 3 * p, 1, 0.8 - 0.15 * p, 0.08 * s];  // heavy lids
+  if (p < 4.2) {  // the yawn itself, with a tear at the end
+    const big = sin((p - 2) / 2.2 * PI);
+    if (g.at(p, 3.7)) g.drop(160 + 116 * s, 120, 0.3 * s, 0, 6);
+    return [HAPPY, 0, 10 - 26 * big, 1 + 0.12 * big, 0.8 + 0.5 * big, 0.22 * s * big];
+  }
+  if (p < 4.35 || (p > 4.6 && p < 4.75)) return [PLAIN, 0, 4, ...SHUT, 0];
+  return [PLAIN, 0, 2, 1, 0.85, 0];
+}
+function reading(g, t, s) {  // along three lines, then back to the top
+  const line = floor(t / 2.2) % 3, p = t % 2.2;
+  const x = p < 1.8 ? -30 + 15 * floor(p / 0.36) : -30;
+  return [PLAIN, x, -8 + 11 * line, 0.78, t % 6.6 > 6.45 ? 0.08 : 0.62, 0];
+}
+function peek(g, t, s) {  // hides below the edge and looks out
+  const p = t % 5.5;
+  if (p < 1.2) return [PLAIN, 0, 60, 1.05, 0.08, 0];
+  if (p < 1.9) return [PLAIN, 0, 44, 1, 0.42, 0];
+  if (p < 2.7) return [PLAIN, -26, 40, 1, 0.5, 0];
+  if (p < 3.5) return [PLAIN, 26, 40, 1, 0.5, 0];
+  if (p < 4.9) return [PLAIN, 0, 0, 1, p > 4.2 && p < 4.34 ? 0.08 : 1, 0];
+  return [PLAIN, 0, 60, 1.05, 0.08, 0];
+}
+function eyeRoll(g, t, s) {
+  const p = t % 4.5;
+  if (p < 1.2) return [FLAT, 0, 4, 1.05, 0.75, 0];
+  if (p < 2.8) {  // up and over the top
+    const a = PI * (p - 1.2) / 1.6;
+    return [PLAIN, -34 * cos(a), 8 - 40 * sin(a), 0.9, 0.85, 0.12 * cos(a)];
+  }
+  return [FLAT, p < 3.3 ? 24 : 0, 6, 1.05, 0.6, 0];
+}
+function sneeze(g, t, s) {
+  const p = t % 4.6;
+  if (p < 1) return [PLAIN, 0, 0, 1, 1, 0];
+  if (p < 2.5) {  // ah... ah...
+    const n = floor((p - 1) / 0.5);
+    return [FLAT, 0, -6 - 9 * n, 1 + 0.05 * n, 0.9 - 0.15 * n, 0.12 * s * (n + 1)];
+  }
+  if (p < 3.1) {  // choo!
+    if (s > 0 && g.at(p, 2.55)) g.splash(160, 130, 6);
+    return [squeezed(s), -6 * s, 30, 1.15, 0.85, 0];
+  }
+  return [PLAIN, 0, 4, ...(p < 3.3 || (p > 3.6 && p < 3.75) ? SHUT : [1, 0.9]), 0];
+}
+function puppy(g, t, s) {  // big, pleading and a little shaky
+  const b = sin(t * 2);
+  return [ROUND, 1.5 * sin(t * 26), -8 + 3 * b, 1.18 + 0.03 * b,
+          t % 4 > 3.86 ? 0.08 : 1.05 + 0.04 * b, 0.24 * s];
+}
+function follow(g, t, s) {  // watches a ball being thrown to and fro
+  const p = t / 1.3 % 2, d = p < 1 ? p : 2 - p;
+  const x = 22 + 276 * d, y = 46 - 120 * d * (1 - d);
+  if (s < 0) g.dot(x, y, 9);
+  return [PLAIN, (x - 160) * 0.2, 26 - 40 * d * (1 - d), 0.85, 0.72, 0];
+}
+function noddingOff(g, t, s) {  // sinks, then jerks awake
+  const p = t % 6.5;
+  if (p < 4) {
+    const d = p / 4;
+    return [FLAT, 0, 4 + 34 * d * d, 1.02, 0.95 - 0.8 * d, 0.1 * d];
+  }
+  if (p < 4.7) return [PLAIN, 0, -6, 1.02, 1.12, 0];
+  if (p < 5.2) return [PLAIN, -24, 0, 1, 1, 0];
+  if (p < 5.7) return [PLAIN, 24, 0, 1, 1, 0];
+  return [PLAIN, 0, 0, 1, p < 5.85 ? 0.08 : 0.95, 0];
+}
+function glitch(g, t, s) {  // a picture that keeps slipping
+  const p = t % 3.2, n = floor(t * 14);
+  if (p < 1.9) return [BOX, 0, 0, ...lids(p, 1.5), 0];
+  const r = k => { const v = sin(n * 12.9 + k * 78.2 + s * 3.1) * 43758.5; return v - floor(v) - 0.5; };
+  return [BOX, 34 * r(1), 40 * r(2), 1 + 0.5 * r(3), 0.7 + 1.1 * r(4), 0];
+}
+function float(g, t, s) {  // drifting under water
+  const a = t * 1.1 + 0.8 * s;
+  if (g.every(s < 0 ? 1.7 : 2.3)) g.bubble(160 + 68 * s + 40 * (random() - 0.5), 60);
+  return [ROUND, 9 * sin(t * 0.7), 14 * sin(a), 0.95 + 0.06 * cos(a),
+          t % 5 > 4.86 ? 0.08 : 0.85 - 0.06 * cos(a), 0.14 * sin(t * 0.7)];
+}
+
+const ANIMATIONS = [
+  ["LOOK", look], ["SLEEP", sleep], ["ANGRY", angry], ["SAD", sad], ["LAUGH", laugh],
+  ["SUSPICIOUS", suspicious], ["ROBOT", robot], ["BREATHE", breathe],
+  ["DANCING", dancing], ["STRESSED", stressed],
+  ["YAWN", yawn], ["READING", reading], ["PEEK", peek], ["EYE ROLL", eyeRoll],
+  ["SNEEZE", sneeze], ["PUPPY", puppy], ["FOLLOW", follow],
+  ["NODDING OFF", noddingOff], ["GLITCH", glitch], ["FLOAT", float],
+];
+
+// --------------------------------------------------------------- the motion
+class Eye {
+  constructor(home, side) {
+    Object.assign(this, { home, side, wobble: 8 });
+    this.loc = ROUND.map(p => [...p]);
+    this.vel = ROUND.map(() => [0, 0]);
+    this.now = [home, 100, 1, 1, 0];
+    this.speed = [0, 0, 0, 0, 0];
+    this.pts = [];
+  }
+  pose([shape, dx, dy, w, h, tilt], phase) {
+    const { now, speed } = this;
+    [this.home + dx, 100 + dy, w, h, tilt].forEach((to, i) => {
+      speed[i] = (speed[i] + (to - now[i]) * (i > 1 ? 77 : 51) / 256) * 184 / 256;
+      now[i] += speed[i];
+    });
+    if (now[1] > 160) { now[1] = 160; speed[1] *= -0.3; }
+    const wide = max(20 / 256, now[2]), high = max(20 / 256, now[3]);
+    const [vx, vy] = speed, ax = abs(vx), ay = abs(vy);
+    const v = max(ax, ay) + min(ax, ay) * 0.375;
+    let xx = 1, yy = 1, xy = 0;
+    if (v > 0.01) {
+      const s = min(0.3, v * 10 / 256), q = 1.5 * s, ux = vx / v, uy = vy / v;
+      xx = 1 - s / 2 + q * ux * ux; yy = 1 - s / 2 + q * uy * uy; xy = q * ux * uy;
+    }
+    const c = cos(now[4]), d = sin(now[4]);
+    const bx = max(-252, min(252, vx * 27)) / 65536, by = max(-180, min(180, vy * 27)) / 65536;
+    this.wobble *= 230 / 256;
+    const ripple = (4 + this.wobble) / 256, ph = phase + this.side * 70 * 2 * PI / 256;
+    this.pts = this.loc.map((p, i) => {
+      for (const k of [0, 1]) {
+        this.vel[i][k] = (this.vel[i][k] + (shape[i][k] - p[k]) * 44 / 256) * 164 / 256;
+        p[k] += this.vel[i][k];
+      }
+      const a = 2 * PI * i / N;
+      const r = 1 + (sin(3 * a + ph) + sin(2 * a - ph)) * ripple;
+      const x = p[0] * r * wide, y = p[1] * r * high;
+      let px = x * (xx * c + xy * d) + y * (xy * c - xx * d);
+      let py = x * (xy * c + yy * d) + y * (yy * c - xy * d);
+      px -= py * py * bx;
+      py -= px * px * by;
+      return [now[0] + px, now[1] + py];
+    });
+  }
+  draw(c) {  // a closed B-spline, as smooth() draws it
+    const p = this.pts, at = i => p[(i + N) % N];
+    c.beginPath();
+    for (let i = 0; i <= N; i++) {
+      const [a, b, d] = [at(i - 1), at(i), at(i + 1)];
+      const q = k => (a[k] + 4 * b[k] + d[k]) / 6;
+      if (i === 0) c.moveTo(q(0), q(1));
+      else {
+        const m = f => k => at(i - 1)[k] * (1 - f) + b[k] * f;
+        c.bezierCurveTo(m(1 / 3)(0), m(1 / 3)(1), m(2 / 3)(0), m(2 / 3)(1), q(0), q(1));
+      }
+    }
+    c.fill();
+  }
+}
+
+class Tile {
+  constructor(name, fn, index) {
+    Object.assign(this, { name, fn, t: 0, before: 0, frame: 0, drops: [], bubbles: [], dots: [] });
+    this.eyes = [new Eye(92, 0), new Eye(228, 1)];
+    const f = document.createElement("figure");
+    f.innerHTML = `<canvas role="img"></canvas><figcaption><b>${index}</b> ${name}</figcaption>`;
+    this.canvas = f.firstChild;
+    this.canvas.setAttribute("aria-label", name);
+    this.c = this.canvas.getContext("2d");
+    document.getElementById("wall").append(f);
+  }
+  every(sec) { return floor(this.t / sec) !== floor(this.before / sec); }
+  at(p, moment) { return p - (this.t - this.before) < moment && moment <= p; }
+  drop(x, y, vx, vy, r) { if (this.drops.length < 8) this.drops.push([x, y, vx, vy, r]); }
+  splash(x, y, n) {
+    for (let i = 0; i < n; i++) {
+      const d = i % 2 ? 1 : -1;
+      this.drop(x + d * 36, y, d * (1.5 + 3.5 * random()), -4 - 4 * random(), 4 + floor(random() * 4));
+    }
+  }
+  bubble(x, y) { this.bubbles.push([x, y, 0]); }
+  dot(x, y, r) { this.dots.push([x, y, r]); }  // for this frame only
+  step() {
+    this.frame++;
+    this.before = this.t;
+    this.t = this.frame * FRAME / 1000;
+    this.dots = [];
+    const phase = this.t * 1000 / 11 * 2 * PI / 256;
+    this.eyes.forEach((e, i) => e.pose(this.fn(this, this.t, i ? 1 : -1), phase));
+    for (const d of this.drops) { d[0] += d[2]; d[1] += d[3]; d[3] += 0.7; }
+    this.drops = this.drops.filter(d => d[1] < 212);
+    for (const b of this.bubbles) { b[0] += 0.5 + sin(b[2] / 6); b[1] -= 1.1; b[2]++; }
+    this.bubbles = this.bubbles.filter(b => b[1] > -10);
+  }
+  draw() {
+    const { canvas, c } = this, w = Math.round(canvas.clientWidth * devicePixelRatio);
+    if (canvas.width !== w) { canvas.width = w; canvas.height = Math.round(w * 3 / 4); }
+    const k = canvas.width / 320;
+    c.setTransform(k, 0, 0, k, 0, 0);
+    c.fillStyle = "#000";
+    c.fillRect(0, 0, 320, 240);
+    c.save();
+    c.beginPath(); c.rect(0, 20, 320, 200); c.clip();  // the band the Pico draws in
+    c.translate(0, 20);
+    c.fillStyle = COLOUR;
+    for (const e of this.eyes) e.draw(c);
+    const oval = (x, y, rx, ry) => { c.beginPath(); c.ellipse(x, y, rx, ry, 0, 0, 2 * PI); c.fill(); };
+    for (const [x, y, , vy, r] of this.drops) oval(x, y, r, r + abs(vy) * 0.6);
+    for (const [x, y, age] of this.bubbles) { const r = 3 + min(6, age / 9); oval(x, y, r, r); }
+    for (const [x, y, r] of this.dots) oval(x, y, r, r);
+    c.restore();
+  }
+}
+
+const tiles = ANIMATIONS.map(([name, fn], i) => new Tile(name, fn, i + 1));
+let last = performance.now(), owed = 0;
+function tick(now) {
+  owed = min(owed + now - last, 200);  // do not race after being hidden
+  last = now;
+  let moved = false;
+  while (owed >= FRAME) { owed -= FRAME; moved = true; for (const t of tiles) t.step(); }
+  if (moved) for (const t of tiles) t.draw();
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>
