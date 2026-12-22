@@ -1,0 +1,49 @@
+name: Check
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+
+      # The same version as the MicroPython on the Pico.
+      - name: Install the MicroPython compiler
+        run: pip install mpy-cross==1.29.0.post2
+
+      - name: PC files are valid Python
+        run: python -W error -m py_compile $(git ls-files '*tools/pico.py' '*tools/pc_*.py')
+
+      # Otherwise a compiler that never fails would make this check useless.
+      - name: The compiler rejects a broken file
+        run: |
+          echo "def broken(:" > /tmp/broken.py
+          if python -m mpy_cross -march=armv6m -o /tmp/out.mpy /tmp/broken.py; then
+            echo "::error::The compiler accepted a broken file"
+            exit 1
+          fi
+
+      # armv6m is the Pico's processor, needed for the fast drawing code.
+      - name: Pico files compile for the Pico
+        run: |
+          failed=0
+          for f in $(git ls-files '*.py' ':!*tools/pico.py' ':!*tools/pc_*.py'); do
+            if python -m mpy_cross -march=armv6m -o /tmp/out.mpy "$f"; then
+              echo "ok      $f"
+            else
+              echo "::error file=$f::$f does not compile"
+              failed=1
+            fi
+          done
+          exit $failed
